@@ -271,6 +271,10 @@ let me = null, tab = 'schedule', bot = null;
 let fView = 'upcoming', fCoach = '', fTrainee = '', repBatch = '', repShow = 'all', repOpen = null;
 // localStorage throws when the browser blocks storage; the tab then just isn't remembered
 const pref = { get: (k) => { try { return localStorage.getItem(k); } catch (e) { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) { return false; } } };
+// Trainees tab filter: still attaching (default), completed, withdrawn, or all
+const T_VIEWS = { pending: 'Still attaching', done: 'Completed', withdrawn: 'Withdrawn', all: 'All trainees' };
+let tView = T_VIEWS[pref.get('tView')] ? pref.get('tView') : 'pending';
+const tStage = (t) => (!t.active ? 'withdrawn' : hoursOf(t.id) >= Number(t.required_hours) ? 'done' : 'pending');
 tab = pref.get('hf-tab') || 'schedule';
 
 async function api(action, params = {}) {
@@ -562,16 +566,20 @@ function renderReports() {
 /* ---------- trainees ---------- */
 const linkFor = (t) => bot?.username ? `https://t.me/${bot.username}?start=${t.link_code}` : null;
 function renderTrainees() {
-  let h = `<div class="filters"><button class="btn primary sm" data-add="trainee">+ Add trainee</button><span class="grow"></span>${bot?.username ? `<span class="muted">Bot: @${esc(bot.username)}</span>` : `<span class="warn">Connect the bot in Settings to get trainee invites.</span>`}</div>`;
+  const n = { all: D.trainees.length, pending: 0, done: 0, withdrawn: 0 };
+  D.trainees.forEach((t) => n[tStage(t)]++);
+  const shown = D.trainees.filter((t) => tView === 'all' || tStage(t) === tView);
+  let h = `<div class="filters"><button class="btn primary sm" data-add="trainee">+ Add trainee</button>${D.trainees.length ? `<select id="tView" aria-label="Which trainees">${Object.entries(T_VIEWS).map(([k, l]) => `<option value="${k}" ${tView === k ? 'selected' : ''}>${l} (${n[k]})</option>`).join('')}</select>` : ''}<span class="grow"></span>${bot?.username ? `<span class="muted">Bot: @${esc(bot.username)}</span>` : `<span class="warn">Connect the bot in Settings to get trainee invites.</span>`}</div>`;
   if (!D.trainees.length) return h + `<div class="empty">No trainees yet. Add your first trainee.</div>`;
+  if (!shown.length) return h + `<div class="empty">No ${T_VIEWS[tView].toLowerCase()} trainees.</div>`;
   h += `<div class="tbl"><table><thead><tr><th>Trainee</th><th>Telegram</th><th>Personal invite</th><th>Hours</th><th></th></tr></thead><tbody>`;
-  D.trainees.forEach((t) => {
+  shown.forEach((t) => {
     const link = linkFor(t);
-    h += `<tr style="${t.active ? '' : 'opacity:.5'}"><td><b>${esc(t.name)}</b><div class="muted" style="font-size:12px">${esc(t.batch || '')}${t.phone ? ' · ' + esc(t.phone) : ''}</div></td>
+    h += `<tr style="${t.active ? '' : 'opacity:.5'}"><td><b>${esc(t.name)}</b>${t.active ? '' : ' <span class="muted">(withdrawn)</span>'}<div class="muted" style="font-size:12px">${esc(t.batch || '')}${t.phone ? ' · ' + esc(t.phone) : ''}</div></td>
       <td>${t.telegram_chat_id ? `<span class="ok">● Linked</span>${t.telegram_username ? `<div class="muted mono" style="font-size:12px">@${esc(t.telegram_username)}</div>` : ''}` : '<span class="warn">● Not linked</span>'}</td>
       <td>${!link ? '<span class="muted">–</span>' : t.telegram_chat_id ? `<button class="btn sm" data-invite="${t.id}">Re-send invite</button>` : `<button class="btn sm primary" data-invite="${t.id}">Invite to Telegram</button>`}</td>
       <td>${progBar(hoursOf(t.id), Number(t.required_hours))}</td>
-      <td><div class="acts"><button class="btn sm" data-hours="${t.id}">Hours</button><button class="btn sm" data-edit="trainee" data-id="${t.id}">Edit</button></div></td></tr>`;
+      <td><div class="acts"><button class="btn sm" data-hours="${t.id}">Hours</button><button class="btn sm" data-edit="trainee" data-id="${t.id}">Edit</button>${t.active ? `<button class="btn sm" data-withdraw="${t.id}">Remove</button>` : ''}</div></td></tr>`;
   });
   return h + `</tbody></table></div><p class="muted" style="font-size:12.5px">Send each trainee their invite. When they tap Start in Telegram, they're linked and get all alerts.</p>`;
 }
@@ -846,14 +854,26 @@ function dlgTrainee(t) {
     <div class="row2"><div class="f"><label for="t-batch">Batch</label><input id="t-batch" name="batch" placeholder="e.g. Batch 45" value="${esc(t?.batch || '')}"></div>
       <div class="f"><label for="t-phone">Phone (optional)</label><input id="t-phone" name="phone" value="${esc(t?.phone || '')}"></div></div>
     <div class="row2"><div class="f"><label for="t-req">Required hours</label><input id="t-req" name="required_hours" type="number" min="1" step="0.5" value="${t ? Number(t.required_hours) : 24}"></div>
-      ${t ? `<div class="f"><label for="t-active">Status</label><select id="t-active" name="active"><option value="1">Active</option><option value="0" ${t.active ? '' : 'selected'}>Inactive</option></select></div>` : ''}</div>
+      ${t && !t.active ? `<div class="f"><label for="t-active">Status</label><select id="t-active" name="active"><option value="0" selected>Withdrawn</option><option value="1">Active again (restore)</option></select></div>` : ''}</div>
     ${errP}</div>${foot(t ? 'Save' : 'Add trainee')}`, async (fd) => {
     const row = { name: fd.get('name').trim(), batch: fd.get('batch').trim() || null, phone: fd.get('phone').trim() || null, required_hours: Number(fd.get('required_hours')) || 24 };
-    if (t) row.active = fd.get('active') === '1';
+    if (t && !t.active) row.active = fd.get('active') === '1';
     const { data: saved, error } = t ? await sb.from('trainees').update(row).eq('id', t.id).select().single() : await sb.from('trainees').insert(row).select().single();
     if (error) throw new Error(error.message);
     if (!t && saved) afterSave = () => dlgInvite(saved);
     return t ? 'Saved.' : `${row.name} added.`;
+  });
+}
+function dlgWithdraw(t) {
+  const up = upcomingFor(t.id).sort((a, b) => (a.date + a.start_time).localeCompare(b.date + b.start_time));
+  open(`<header><h2>Remove ${esc(t.name)}?</h2><p>For a trainee who dropped out or withdrew.</p></header><div class="body">
+    <ul style="margin:0;padding-left:18px;font-size:14px;line-height:1.6">
+      <li>They leave this list and can't be booked. Find them under <b>Withdrawn</b> to restore them.</li>
+      <li>${up.length ? `They come off ${up.length} upcoming session${up.length > 1 ? 's' : ''}: ${up.map((s) => `${esc(s.coach.name)} · ${fmtDay(s.date)}`).join('; ')}. A session left with no trainee is cancelled.` : 'They have no upcoming sessions.'}</li>
+      <li>Their ${hoursOf(t.id)}h and past sessions stay in Reports. Nothing is sent to them on Telegram.</li></ul>
+    ${errP}</div>${foot('Remove trainee')}`, async () => {
+    const r = await api('withdrawTrainee', { id: t.id });
+    return `${t.name} removed.` + (r.sessions ? ` Taken off ${r.sessions} upcoming session${r.sessions > 1 ? 's' : ''}${r.cancelled ? `, ${r.cancelled} cancelled` : ''}.` : '');
   });
 }
 // Telegram only lets a bot message someone after they tap Start, so make that one tap as easy as possible
@@ -937,6 +957,7 @@ document.addEventListener('click', async (e) => {
   }
   if (t.dataset.invite) return dlgInvite(D.trainees.find((x) => x.id === t.dataset.invite));
   if (t.dataset.hours) return dlgHours(D.trainees.find((x) => x.id === t.dataset.hours));
+  if (t.dataset.withdraw) return dlgWithdraw(D.trainees.find((x) => x.id === t.dataset.withdraw));
   if (t.dataset.delhours) {
     const a = D.adj.find((x) => x.id === t.dataset.delhours), tt = tr(a.trainee_id);
     if (!confirm(`Remove ${Number(a.hours)}h for ${fmtDay(a.date)} from ${tt.name}?`)) return;
@@ -973,7 +994,7 @@ document.addEventListener('change', async (e) => {
     toast(error ? error.message : e.target.checked ? "Turned on. Alerts come to your linked Telegram." : 'Alerts turned off.');
     return load();
   }
-  if (id === 'fView') fView = v; else if (id === 'fCoach') fCoach = v; else if (id === 'fTrainee') fTrainee = v;
+  if (id === 'tView') { tView = v; pref.set('tView', v); } else if (id === 'fView') fView = v; else if (id === 'fCoach') fCoach = v; else if (id === 'fTrainee') fTrainee = v;
   else if (id === 'rBatch') repBatch = v; else if (id === 'rShow') repShow = v; else return;
   render();
 });
